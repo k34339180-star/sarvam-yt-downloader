@@ -33,7 +33,7 @@ jobs:
               ctx = b.new_context(accept_downloads=True)
               pg = ctx.new_page()
               try:
-                  pg.goto("https://loader.to/", wait_until="networkidle", timeout=90000)
+                  pg.goto("https://loader.to/", wait_until="domcontentloaded", timeout=90000)
               except Exception as e:
                   print("goto failed:", e)
               pg.wait_for_timeout(5000)
@@ -54,11 +54,13 @@ jobs:
               pg.screenshot(path="step2-pasted.png")
               open("step2.html", "w").write(pg.content())
               try:
-                  pg.get_by_text("720p").first.click(timeout=15000)
+                  fmt = pg.locator("select:has(option[value='720'])").first
+                  fmt.select_option("720")
                   pg.wait_for_timeout(3000)
-                  print("720p CLICKED")
+                  print("720p SELECTED")
               except Exception as e:
-                  print("no 720p button:", e)
+                  print("720p select failed:", e)
+                  traceback.print_exc()
               pg.screenshot(path="step3-format.png")
               open("step3.html", "w").write(pg.content())
               try:
