@@ -1,0 +1,46 @@
+name: Cloud Browser Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL to open in the cloud browser"
+        required: true
+        default: "https://example.com"
+
+permissions:
+  contents: write
+
+jobs:
+  browse:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Open URL in headless Chrome
+        run: |
+          cat > browse.py << 'EOF'
+          import sys
+          from playwright.sync_api import sync_playwright
+          url = sys.argv[1]
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              pg = b.new_page(viewport={"width": 1280, "height": 800})
+              pg.goto(url, wait_until="networkidle", timeout=60000)
+              pg.wait_for_timeout(2000)
+              open("title.txt", "w").write(pg.title())
+              pg.screenshot(path="screenshot.png")
+              open("page.html", "w").write(pg.content())
+              b.close()
+          print("BROWSER OK")
+          EOF
+          python3 browse.py "${{ inputs.url }}"
+          ls -la
+
+      - name: Create release with result
+        run: |
+          TAG="cb-test-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" screenshot.png page.html title.txt --title "Cloud browser test $TAG" --notes "URL: ${{ inputs.url }}"
