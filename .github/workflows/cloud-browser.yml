@@ -41,6 +41,8 @@ jobs:
           ls -la
 
       - name: Create release with result
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="cb-test-$(date +%Y%m%d-%H%M%S)"
           gh release create "$TAG" screenshot.png page.html title.txt --title "Cloud browser test $TAG" --notes "URL: ${{ inputs.url }}"
