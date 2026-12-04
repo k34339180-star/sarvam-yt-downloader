@@ -1,0 +1,131 @@
+# Sarvam bridge — download a YouTube video so Sarvam Cowork can dub it
+#
+# WHY THIS EXISTS
+# Sarvam Cowork (Indus) cannot download a YouTube video from a link:
+# its sandbox proxy blocks youtu.be and *.googlevideo.com (where YouTube
+# serves the actual video bytes), and every downloader site (loader.to,
+# y2mate, ssyoutube, savefrom, 9convert, yt5s, piped, invidious, cobalt)
+# is not on its network allowlist. yt-dlp inside the sandbox hits the
+# YouTube bot-check ("Sign in to confirm you're not a bot") + HTTP 429.
+# What Cowork CAN download from: github.com / githubusercontent.com,
+# huggingface.co, archive.org, and Google APIs. So this workflow runs
+# yt-dlp on a GitHub runner (which CAN reach YouTube) and publishes the
+# video as a GitHub release asset, which Cowork then downloads.
+#
+# HOW THE LOOP WORKS
+# 1. Cowork (or Muse) triggers this workflow with a YouTube URL — either
+#    by pushing a text file with the URL into requests/ (push trigger), or
+#    by calling workflow_dispatch on the GitHub API with a token.
+# 2. The runner installs yt-dlp, downloads the video as 720p MP4.
+# 3. The runner creates a GitHub release and attaches video.mp4.
+# 4. Cowork downloads the asset from the release URL and dubs it.
+#
+# TRIGGERING FROM COWORK (needs a GitHub PAT saved as an API credential
+# in Sarvam — see README.md):
+#   curl -s -X POST \
+#     -H "Authorization: Bearer $GH_PAT" \
+#     -H "Accept: application/vnd.github+json" \
+#     https://api.github.com/repos/<owner>/sarvam-yt-downloader/actions/workflows/download.yml/dispatches \
+#     -d '{"ref":"main","inputs":{"youtube_url":"https://youtu.be/VIDEO_ID"}}'
+# Then poll the latest release:
+#   curl -s -H "Authorization: Bearer $GH_PAT" \
+#     https://api.github.com/repos/<owner>/sarvam-yt-downloader/releases/latest
+# And download the asset (private repo needs the token header; the asset
+# URL redirects to objects.githubusercontent.com, which IS allowlisted):
+#   curl -sL -H "Authorization: Bearer $GH_PAT" \
+#     -o video.mp4 \
+#     https://github.com/<owner>/sarvam-yt-downloader/releases/download/<tag>/video.mp4
+#
+# LIMITS
+# - GitHub release assets are max 2 GB per file. A 720p download of a
+#   very long video can exceed this — the workflow fails loudly instead
+#   of uploading a partial file. (The Tobs Manhwa full video at 720p is
+#   ~1.36 GB, so it fits.)
+# - yt-dlp must be able to download the video at all; age-gated, private
+#   or members-only videos will fail.
+
+name: Download YouTube video for Sarvam Cowork
+
+on:
+  push:
+    paths:
+      - 'requests/*.txt'
+  workflow_dispatch:
+    inputs:
+      youtube_url:
+        description: 'YouTube video URL to download'
+        required: true
+        type: string
+      max_height:
+        description: 'Max video height, e.g. 720'
+        required: false
+        default: '720'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Resolve video URL
+        id: url
+        run: |
+          if [ -n "${{ inputs.youtube_url }}" ]; then
+            echo "video_url=${{ inputs.youtube_url }}" >> "$GITHUB_OUTPUT"
+          else
+            # Push trigger: use the newest request file, one URL per file.
+            f="$(ls -t requests/*.txt | head -n 1)"
+            echo "request_file=$f" >> "$GITHUB_OUTPUT"
+            echo "video_url=$(head -n 1 "$f" | tr -d ' \r\n')" >> "$GITHUB_OUTPUT"
+          fi
+          echo "URL resolved (see job log for the request file, not the URL)"
+
+      - name: Resolve max height
+        id: maxh
+        run: |
+          h="${{ inputs.max_height }}"
+          [ -z "$h" ] && h="720"
+          echo "value=$h" >> "$GITHUB_OUTPUT"
+
+      - name: Install yt-dlp
+        run: pip install -U yt-dlp
+
+      - name: Download video as MP4
+        # player_client=android,default: android alone only returns the
+        # 360p format-18 stream in a SABR session; adding default restores
+        # the full DASH ladder (720p formats 298/302/398 verified 3 Dec 2026).
+        run: |
+          yt-dlp \
+            --no-check-certificates \
+            --extractor-args "youtube:player_client=android,default" \
+            -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
+            --merge-output-format mp4 \
+            -o "video.%(ext)s" \
+            "${{ steps.url.outputs.video_url }}"
+          ls -lh video.mp4
+
+      - name: Check size (release assets max 2 GB)
+        run: |
+          size="$(stat -c%s video.mp4)"
+          echo "size_bytes=$size"
+          if [ "$size" -ge 2147483648 ]; then
+            echo "ERROR: video is 2 GB or larger and cannot be a release asset."
+            echo "Re-run with a lower max_height, or split the video."
+            exit 1
+          fi
+
+      - name: Create release with the video
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="dl-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$tag" video.mp4 \
+            --title "Video $tag" \
+            --notes "Source: ${{ steps.url.outputs.video_url }}
+          Downloaded by the Sarvam bridge workflow for Cowork dubbing."
+          echo "ASSET_URL=https://github.com/${{ github.repository }}/releases/download/$tag/video.mp4"
