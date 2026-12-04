@@ -96,30 +96,43 @@ jobs:
         run: pip install -U yt-dlp
 
       - name: Download video as MP4
-        # player_client=android,default: android alone only returns the
-        # 360p format-18 stream in a SABR session; adding default restores
-        # the full DASH ladder (720p formats 298/302/398 verified 3 Dec 2026).
+        # Try several player clients in turn: YouTube's bot-check blocks
+        # some clients on cloud IPs. android,default restores the full
+        # DASH ladder (720p formats 298/302/398 verified 3 Dec 2026);
+        # ios/tv often pass the bot-check when android does not.
         run: |
-          yt-dlp \
-            --no-check-certificates \
-            --extractor-args "youtube:player_client=android,default" \
-            -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
-            --merge-output-format mp4 \
-            -o "video.%(ext)s" \
-            "${{ steps.url.outputs.video_url }}"
+          downloaded=0
+          for client in "android,default" "ios" "tv"; do
+            echo "Trying player client: $client"
+            if yt-dlp \
+              --no-check-certificates \
+              --extractor-args "youtube:player_client=$client" \
+              -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
+              --merge-output-format mp4 \
+              -o "video.%(ext)s" \
+              "${{ steps.url.outputs.video_url }}"; then
+              downloaded=1
+              break
+            fi
+            echo "Client $client failed, trying next..."
+            rm -f video.mp4 video.*.part video.*.ytdl 2>/dev/null || true
+          done
+          if [ "$downloaded" -ne 1 ]; then
+            echo "ERROR: all player clients failed (YouTube bot-check). Cookies needed."
+            exit 1
+          fi
           ls -lh video.mp4
 
-      - name: Check size (release assets max 2 GB)
+      - name: Check size is under 2 GB
         run: |
-          size="$(stat -c%s video.mp4)"
-          echo "size_bytes=$size"
-          if [ "$size" -ge 2147483648 ]; then
-            echo "ERROR: video is 2 GB or larger and cannot be a release asset."
-            echo "Re-run with a lower max_height, or split the video."
+          size=$(stat -c%s video.mp4)
+          echo "Size: $size bytes"
+          if [ "$size" -ge 2000000000 ]; then
+            echo "Video is over 2 GB, cannot upload as a release asset"
             exit 1
           fi
 
-      - name: Create release with the video
+      - name: Create release and upload video
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
