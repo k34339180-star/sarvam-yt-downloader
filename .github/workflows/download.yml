@@ -94,9 +94,9 @@ jobs:
 
       - name: Install yt-dlp
         run: |
-          pip install -U yt-dlp bgutil-ytdlp-pot-provider
+          pip install -U yt-dlp bgutil-ytdlp-pot-provider curl_cffi
           yt-dlp --version
-          node --version          
+          node --version
 
       - name: Write YouTube cookies
         env:
@@ -116,17 +116,17 @@ jobs:
         # ios/tv often pass the bot-check when android does not.
         run: |
           downloaded=0
-          for client in "" "web_safari" "mediaconnect" "tv"; do
-        
+          for client in "" "web_safari" "tv"; do
             if [ -z "$client" ]; then
-            echo "Trying default player client (no player_client)"
+              echo "Trying default player client (no player_client)"
               extractor_args=()
-              else
-            echo "Trying player client: $client"
-              extractor_args=(--extractor-args "youtube:player_client=$client")        
-          fi          
+            else
+              echo "Trying player client: $client"
+              extractor_args=(--extractor-args "youtube:player_client=$client")
+            fi
             if yt-dlp \
               --no-check-certificates \
+              --impersonate chrome \
               --cookies cookies.txt \
               "${extractor_args[@]}" \
               -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
