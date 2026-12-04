@@ -15,6 +15,8 @@ jobs:
   download:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Install Playwright
         run: |
           pip install playwright
@@ -31,7 +33,7 @@ jobs:
               ctx = b.new_context(accept_downloads=True)
               pg = ctx.new_page()
               try:
-                  pg.goto("https://loader.to/en/youtube-video-downloader/", wait_until="networkidle", timeout=90000)
+                  pg.goto("https://loader.to/", wait_until="networkidle", timeout=90000)
               except Exception as e:
                   print("goto failed:", e)
               pg.wait_for_timeout(5000)
