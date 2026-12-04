@@ -1,0 +1,73 @@
+name: Cloud Download Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      yt_url:
+        description: "YouTube URL to download"
+        required: true
+        default: "https://youtu.be/jbRm8GyRIak"
+
+permissions:
+  contents: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Download via loader.to
+        run: |
+          cat > dl.py << 'EOF'
+          import sys
+          from playwright.sync_api import sync_playwright
+          yt_url = sys.argv[1]
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              ctx = b.new_context(accept_downloads=True)
+              pg = ctx.new_page()
+              pg.goto("https://loader.to/en/youtube-video-downloader/", wait_until="domcontentloaded", timeout=60000)
+              pg.wait_for_timeout(3000)
+              pg.screenshot(path="step1-home.png")
+              open("step1.html", "w").write(pg.content())
+              inp = pg.locator("input").first
+              inp.fill(yt_url)
+              pg.keyboard.press("Enter")
+              pg.wait_for_timeout(5000)
+              pg.screenshot(path="step2-pasted.png")
+              open("step2.html", "w").write(pg.content())
+              try:
+                  pg.get_by_text("720p").first.click(timeout=10000)
+                  pg.wait_for_timeout(3000)
+              except Exception as e:
+                  print("no 720p button:", e)
+              pg.screenshot(path="step3-format.png")
+              try:
+                  dl_btn = pg.get_by_text("Download").first
+                  dl_btn.wait_for(state="visible", timeout=300000)
+                  pg.screenshot(path="step4-ready.png")
+                  with pg.expect_download(timeout=180000) as dl_info:
+                      dl_btn.click()
+                  dl = dl_info.value
+                  dl.save_as("video.mp4")
+                  print("DOWNLOAD OK:", dl.suggested_filename)
+              except Exception as e:
+                  print("DOWNLOAD FAILED:", e)
+                  pg.screenshot(path="step4-failed.png")
+                  open("step4.html", "w").write(pg.content())
+              b.close()
+          print("DONE")
+          EOF
+          python3 dl.py "${{ inputs.yt_url }}"
+          ls -la
+
+      - name: Create release with result
+        run: |
+          TAG="cb-dl-$(date +%Y%m%d-%H%M%S)"
+          FILES=$(ls step1-home.png step2-pasted.png step3-format.png step4-ready.png step4-failed.png step1.html step2.html step4.html video.mp4 2>/dev/null || true)
+          echo "Uploading: $FILES"
+          gh release create "$TAG" $FILES --title "Cloud download test $TAG" --notes "YT: ${{ inputs.yt_url }}"
