@@ -23,29 +23,42 @@ jobs:
       - name: Download via loader.to
         run: |
           cat > dl.py << 'EOF'
-          import sys
+          import sys, traceback
           from playwright.sync_api import sync_playwright
           yt_url = sys.argv[1]
           with sync_playwright() as p:
               b = p.chromium.launch()
               ctx = b.new_context(accept_downloads=True)
               pg = ctx.new_page()
-              pg.goto("https://loader.to/en/youtube-video-downloader/", wait_until="domcontentloaded", timeout=60000)
-              pg.wait_for_timeout(3000)
+              try:
+                  pg.goto("https://loader.to/en/youtube-video-downloader/", wait_until="networkidle", timeout=90000)
+              except Exception as e:
+                  print("goto failed:", e)
+              pg.wait_for_timeout(5000)
+              print("PAGE URL:", pg.url)
+              print("PAGE TITLE:", pg.title())
               pg.screenshot(path="step1-home.png")
               open("step1.html", "w").write(pg.content())
-              inp = pg.locator("input").first
-              inp.fill(yt_url)
-              pg.keyboard.press("Enter")
-              pg.wait_for_timeout(5000)
+              try:
+                  inp = pg.locator("input[type='text'], input[type='url'], input[placeholder*='link' i], input[placeholder*='url' i], input").first
+                  inp.wait_for(state="visible", timeout=60000)
+                  inp.fill(yt_url)
+                  print("FILLED")
+                  pg.keyboard.press("Enter")
+                  pg.wait_for_timeout(8000)
+              except Exception as e:
+                  print("FILL FAILED:", e)
+                  traceback.print_exc()
               pg.screenshot(path="step2-pasted.png")
               open("step2.html", "w").write(pg.content())
               try:
-                  pg.get_by_text("720p").first.click(timeout=10000)
+                  pg.get_by_text("720p").first.click(timeout=15000)
                   pg.wait_for_timeout(3000)
+                  print("720p CLICKED")
               except Exception as e:
                   print("no 720p button:", e)
               pg.screenshot(path="step3-format.png")
+              open("step3.html", "w").write(pg.content())
               try:
                   dl_btn = pg.get_by_text("Download").first
                   dl_btn.wait_for(state="visible", timeout=300000)
@@ -66,8 +79,11 @@ jobs:
           ls -la
 
       - name: Create release with result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="cb-dl-$(date +%Y%m%d-%H%M%S)"
-          FILES=$(ls step1-home.png step2-pasted.png step3-format.png step4-ready.png step4-failed.png step1.html step2.html step4.html video.mp4 2>/dev/null || true)
+          FILES=$(ls step1-home.png step2-pasted.png step3-format.png step4-ready.png step4-failed.png step1.html step2.html step3.html step4.html video.mp4 2>/dev/null || true)
           echo "Uploading: $FILES"
           gh release create "$TAG" $FILES --title "Cloud download test $TAG" --notes "YT: ${{ inputs.yt_url }}"
