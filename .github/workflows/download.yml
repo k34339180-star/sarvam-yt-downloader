@@ -118,7 +118,7 @@ jobs:
         # DASH ladder (720p formats 298/302/398 verified 3 Dec 2026);
         # ios/tv often pass the bot-check when android does not.
         run: |
-        export PATH="$HOME/.deno/bin:$PATH"
+          export PATH="$HOME/.deno/bin:$PATH"
           downloaded=0
           for client in "" "web_safari" "tv"; do
             if [ -z "$client" ]; then
