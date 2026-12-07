@@ -63,7 +63,7 @@ jobs:
         id: proxy
         run: |
           python3 - <<'PY'
-          import json, subprocess, urllib.request
+          import json, os, subprocess, urllib.request
           proxies = []
           try:
               req = urllib.request.Request(
@@ -111,7 +111,7 @@ jobs:
               except Exception as e:
                   print(f"proxy {p}: yt-dlp test error: {e}")
           print("chosen proxy:", chosen or "NONE")
-          with open("$GITHUB_OUTPUT", "a") as fh:
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"proxy={chosen}\n")
           PY
 
