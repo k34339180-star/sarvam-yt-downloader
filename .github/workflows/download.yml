@@ -61,8 +61,9 @@ jobs:
 
       - name: Find India proxy
         id: proxy
+        timeout-minutes: 45
         run: |
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import json, os, subprocess, urllib.request
           proxies = []
           try:
@@ -82,13 +83,21 @@ jobs:
                   proxies += [f"{p['ip']}:{p['port']}" for p in d.get("data", [])]
           except Exception as e:
               print("geonode failed:", e)
+          try:
+              req = urllib.request.Request(
+                  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/IN/data.txt",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  proxies += [l.strip() for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
+          except Exception as e:
+              print("proxifly failed:", e)
           seen = set(); uniq = []
           for p in proxies:
               if p not in seen:
                   seen.add(p); uniq.append(p)
           print(f"candidates: {len(uniq)}")
           chosen = ""
-          for p in uniq[:25]:
+          for p in uniq[:40]:
               try:
                   c = subprocess.run(["curl", "-s", "-x", f"http://{p}", "--max-time", "8",
                                       "https://ipinfo.io/country"],
@@ -103,7 +112,7 @@ jobs:
                                       "--socket-timeout", "20", "-F",
                                       "${{ steps.url.outputs.video_url }}"],
                                      capture_output=True, text=True, timeout=90)
-                  if f.returncode == 0 and ("136" in f.stdout or "140" in f.stdout or "22" in f.stdout):
+                  if f.returncode == 0 and ("136" in f.stdout or "140" in f.stdout or "22" in f.stdout or "18" in f.stdout or "mp4" in f.stdout):
                       chosen = p
                       print(f"WORKING PROXY: {p}")
                       break
