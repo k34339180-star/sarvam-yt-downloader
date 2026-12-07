@@ -2,10 +2,11 @@
 #
 # PROXY UPDATE (7 Dec 2026): the Renegade video is geo-restricted to
 # IN/AE/SA/MY/PK/BD/NP, and GitHub runners are US/EU, so a direct
-# download fails. This version first finds a free INDIA proxy
-# (ProxyScrape + Geonode + Proxifly lists), verifies it really shows country IN
-# AND that yt-dlp can list formats through it, then downloads through
-# it. If no proxy works it falls back to a direct download.
+# download fails. This version first finds free INDIA proxies
+# (ProxyScrape + Geonode + Proxifly lists), verifies they really show country IN
+# AND that yt-dlp can list formats through them, then downloads through
+# them — trying each alive proxy in turn, resuming the partial file
+# across proxies. If no proxy works it falls back to a direct download.
 #
 # LIMITS
 # - GitHub release assets are max 2 GB per file.
@@ -129,23 +130,33 @@ jobs:
           print("chosen proxy:", chosen or "NONE")
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"proxy={chosen}\n")
+              fh.write(f"alive={' '.join(alive[:10])}\n")
           PY
 
       - name: Download video as MP4
+        timeout-minutes: 90
         run: |
-          PROXY="${{ steps.proxy.outputs.proxy }}"
-          if [ -n "$PROXY" ]; then
-            echo "Downloading via India proxy $PROXY"
+          ALIVE="${{ steps.proxy.outputs.alive }}"
+          FIRST="${{ steps.proxy.outputs.proxy }}"
+          [ -n "$FIRST" ] && [ -z "$ALIVE" ] && ALIVE="$FIRST"
+          SUCCESS=0
+          for P in $ALIVE; do
+            echo "Trying proxy $P"
             yt-dlp \
               --no-check-certificates \
-              --proxy "$PROXY" \
+              --proxy "$P" \
+              --retries 5 \
+              --fragment-retries 5 \
+              --socket-timeout 30 \
               --extractor-args "youtube:player_client=android,default" \
               -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
               --merge-output-format mp4 \
               -o "video.%(ext)s" \
-              "${{ steps.url.outputs.video_url }}"
-          else
-            echo "No India proxy found — trying direct download"
+              "${{ steps.url.outputs.video_url }}" && SUCCESS=1 && break
+            echo "Proxy $P failed, trying next..."
+          done
+          if [ "$SUCCESS" -eq 0 ]; then
+            echo "No proxy worked — trying direct download"
             yt-dlp \
               --no-check-certificates \
               --extractor-args "youtube:player_client=android,default" \
