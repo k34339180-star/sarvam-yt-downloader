@@ -1,48 +1,14 @@
 # Sarvam bridge — download a YouTube video so Sarvam Cowork can dub it
 #
-# WHY THIS EXISTS
-# Sarvam Cowork (Indus) cannot download a YouTube video from a link:
-# its sandbox proxy blocks youtu.be and *.googlevideo.com (where YouTube
-# serves the actual video bytes), and every downloader site (loader.to,
-# y2mate, ssyoutube, savefrom, 9convert, yt5s, piped, invidious, cobalt)
-# is not on its network allowlist. yt-dlp inside the sandbox hits the
-# YouTube bot-check ("Sign in to confirm you're not a bot") + HTTP 429.
-# What Cowork CAN download from: github.com / githubusercontent.com,
-# huggingface.co, archive.org, and Google APIs. So this workflow runs
-# yt-dlp on a GitHub runner (which CAN reach YouTube) and publishes the
-# video as a GitHub release asset, which Cowork then downloads.
-#
-# HOW THE LOOP WORKS
-# 1. Cowork (or Muse) triggers this workflow with a YouTube URL — either
-#    by pushing a text file with the URL into requests/ (push trigger), or
-#    by calling workflow_dispatch on the GitHub API with a token.
-# 2. The runner installs yt-dlp, downloads the video as 720p MP4.
-# 3. The runner creates a GitHub release and attaches video.mp4.
-# 4. Cowork downloads the asset from the release URL and dubs it.
-#
-# TRIGGERING FROM COWORK (needs a GitHub PAT saved as an API credential
-# in Sarvam — see README.md):
-#   curl -s -X POST \
-#     -H "Authorization: Bearer $GH_PAT" \
-#     -H "Accept: application/vnd.github+json" \
-#     https://api.github.com/repos/<owner>/sarvam-yt-downloader/actions/workflows/download.yml/dispatches \
-#     -d '{"ref":"main","inputs":{"youtube_url":"https://youtu.be/VIDEO_ID"}}'
-# Then poll the latest release:
-#   curl -s -H "Authorization: Bearer $GH_PAT" \
-#     https://api.github.com/repos/<owner>/sarvam-yt-downloader/releases/latest
-# And download the asset (private repo needs the token header; the asset
-# URL redirects to objects.githubusercontent.com, which IS allowlisted):
-#   curl -sL -H "Authorization: Bearer $GH_PAT" \
-#     -o video.mp4 \
-#     https://github.com/<owner>/sarvam-yt-downloader/releases/download/<tag>/video.mp4
+# PROXY UPDATE (7 Dec 2026): the Renegade video is geo-restricted to
+# IN/AE/SA/MY/PK/BD/NP, and GitHub runners are US/EU, so a direct
+# download fails. This version first finds a free INDIA HTTP proxy
+# (ProxyScrape + Geonode lists), verifies it really shows country IN
+# AND that yt-dlp can list formats through it, then downloads through
+# it. If no proxy works it falls back to a direct download.
 #
 # LIMITS
-# - GitHub release assets are max 2 GB per file. A 720p download of a
-#   very long video can exceed this — the workflow fails loudly instead
-#   of uploading a partial file. (The Tobs Manhwa full video at 720p is
-#   ~1.36 GB, so it fits.)
-# - yt-dlp must be able to download the video at all; age-gated, private
-#   or members-only videos will fail.
+# - GitHub release assets are max 2 GB per file.
 
 name: Download YouTube video for Sarvam Cowork
 
@@ -78,12 +44,10 @@ jobs:
           if [ -n "${{ inputs.youtube_url }}" ]; then
             echo "video_url=${{ inputs.youtube_url }}" >> "$GITHUB_OUTPUT"
           else
-            # Push trigger: use the newest request file, one URL per file.
             f="$(ls -t requests/*.txt | head -n 1)"
             echo "request_file=$f" >> "$GITHUB_OUTPUT"
             echo "video_url=$(head -n 1 "$f" | tr -d ' \r\n')" >> "$GITHUB_OUTPUT"
           fi
-          echo "URL resolved (see job log for the request file, not the URL)"
 
       - name: Resolve max height
         id: maxh
@@ -93,73 +57,99 @@ jobs:
           echo "value=$h" >> "$GITHUB_OUTPUT"
 
       - name: Install yt-dlp
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-                pip install -U yt-dlp bgutil-ytdlp-pot-provider curl_cffi yt-dlp-ejs
-          curl -fsSL https://deno.land/install.sh | sh
-          export PATH="$HOME/.deno/bin:$PATH"
-          yt-dlp --version
-          deno --version
-          node --version
+        run: pip install -U yt-dlp
 
-      - name: Write YouTube cookies
-        env:
-          YT_COOKIES_B64: ${{ secrets.YT_COOKIES }}
+      - name: Find India proxy
+        id: proxy
         run: |
-          if [ -z "$YT_COOKIES_B64" ]; then
-            echo "ERROR: YT_COOKIES secret is not set. Add YouTube cookies.txt (base64) as a repository secret named YT_COOKIES."
-            exit 1
-          fi
-          echo "$YT_COOKIES_B64" | base64 -d > cookies.txt
-          wc -l cookies.txt
+          python3 - <<'PY'
+          import json, subprocess, urllib.request
+          proxies = []
+          try:
+              req = urllib.request.Request(
+                  "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=5000&country=IN&ssl=all&anonymity=all",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  proxies += [l.strip() for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
+          except Exception as e:
+              print("proxyscrape failed:", e)
+          try:
+              req = urllib.request.Request(
+                  "https://proxylist.geonode.com/api/proxy-list?country=IN&protocols=http&limit=50&page=1&sort_by=lastChecked&sort_type=desc",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  d = json.load(r)
+                  proxies += [f"{p['ip']}:{p['port']}" for p in d.get("data", [])]
+          except Exception as e:
+              print("geonode failed:", e)
+          seen = set(); uniq = []
+          for p in proxies:
+              if p not in seen:
+                  seen.add(p); uniq.append(p)
+          print(f"candidates: {len(uniq)}")
+          chosen = ""
+          for p in uniq[:25]:
+              try:
+                  c = subprocess.run(["curl", "-s", "-x", f"http://{p}", "--max-time", "8",
+                                      "https://ipinfo.io/country"],
+                                     capture_output=True, text=True, timeout=15)
+                  if c.stdout.strip() != "IN":
+                      continue
+              except Exception:
+                  continue
+              print(f"proxy {p} shows IN, testing yt-dlp -F ...")
+              try:
+                  f = subprocess.run(["yt-dlp", "--no-check-certificates", "--proxy", f"http://{p}",
+                                      "--socket-timeout", "20", "-F",
+                                      "${{ steps.url.outputs.video_url }}"],
+                                     capture_output=True, text=True, timeout=90)
+                  if f.returncode == 0 and ("136" in f.stdout or "140" in f.stdout or "22" in f.stdout):
+                      chosen = p
+                      print(f"WORKING PROXY: {p}")
+                      break
+                  print(f"proxy {p}: yt-dlp -F failed (rc={f.returncode})")
+              except Exception as e:
+                  print(f"proxy {p}: yt-dlp test error: {e}")
+          print("chosen proxy:", chosen or "NONE")
+          with open("$GITHUB_OUTPUT", "a") as fh:
+              fh.write(f"proxy={chosen}\n")
+          PY
 
       - name: Download video as MP4
-        # Try several player clients in turn: YouTube's bot-check blocks
-        # some clients on cloud IPs. android,default restores the full
-        # DASH ladder (720p formats 298/302/398 verified 3 Dec 2026);
-        # ios/tv often pass the bot-check when android does not.
         run: |
-          export PATH="$HOME/.deno/bin:$PATH"
-          downloaded=0
-          for client in "" "web_safari" "tv"; do
-            if [ -z "$client" ]; then
-              echo "Trying default player client (no player_client)"
-              extractor_args=()
-            else
-              echo "Trying player client: $client"
-              extractor_args=(--extractor-args "youtube:player_client=$client")
-            fi
-            if yt-dlp \
+          PROXY="${{ steps.proxy.outputs.proxy }}"
+          if [ -n "$PROXY" ]; then
+            echo "Downloading via India proxy $PROXY"
+            yt-dlp \
               --no-check-certificates \
-              --impersonate chrome \
-              --cookies cookies.txt \
-              "${extractor_args[@]}" \
+              --proxy "http://$PROXY" \
+              --extractor-args "youtube:player_client=android,default" \
               -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
               --merge-output-format mp4 \
               -o "video.%(ext)s" \
-              "${{ steps.url.outputs.video_url }}"; then
-              downloaded=1
-              break
-            fi
-            echo "Client $client failed, trying next..."
-            rm -f video.mp4 video.*.part video.*.ytdl 2>/dev/null || true
-          done
-          if [ "$downloaded" -ne 1 ]; then
-            echo "ERROR: all player clients failed even with cookies."
-            exit 1
+              "${{ steps.url.outputs.video_url }}"
+          else
+            echo "No India proxy found — trying direct download"
+            yt-dlp \
+              --no-check-certificates \
+              --extractor-args "youtube:player_client=android,default" \
+              -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
+              --merge-output-format mp4 \
+              -o "video.%(ext)s" \
+              "${{ steps.url.outputs.video_url }}"
           fi
           ls -lh video.mp4
 
-      - name: Check size is under 2 GB
+      - name: Check size (release assets max 2 GB)
         run: |
-          size=$(stat -c%s video.mp4)
-          echo "Size: $size bytes"
-          if [ "$size" -ge 2000000000 ]; then
-            echo "Video is over 2 GB, cannot upload as a release asset"
+          size="$(stat -c%s video.mp4)"
+          echo "size_bytes=$size"
+          if [ "$size" -ge 2147483648 ]; then
+            echo "ERROR: video is 2 GB or larger and cannot be a release asset."
             exit 1
           fi
 
-      - name: Create release and upload video
+      - name: Create release with the video
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
