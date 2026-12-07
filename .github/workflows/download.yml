@@ -2,8 +2,8 @@
 #
 # PROXY UPDATE (7 Dec 2026): the Renegade video is geo-restricted to
 # IN/AE/SA/MY/PK/BD/NP, and GitHub runners are US/EU, so a direct
-# download fails. This version first finds a free INDIA HTTP proxy
-# (ProxyScrape + Geonode lists), verifies it really shows country IN
+# download fails. This version first finds a free INDIA proxy
+# (ProxyScrape + Geonode + Proxifly lists), verifies it really shows country IN
 # AND that yt-dlp can list formats through it, then downloads through
 # it. If no proxy works it falls back to a direct download.
 #
@@ -57,21 +57,21 @@ jobs:
           echo "value=$h" >> "$GITHUB_OUTPUT"
 
       - name: Install yt-dlp
-        run: pip install -U yt-dlp
+        run: pip install -U yt-dlp PySocks
 
       - name: Find India proxy
         id: proxy
         timeout-minutes: 45
         run: |
           python3 -u - <<'PY'
-          import json, os, subprocess, urllib.request
+          import concurrent.futures, json, os, subprocess, urllib.request
           proxies = []
           try:
               req = urllib.request.Request(
                   "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=5000&country=IN&ssl=all&anonymity=all",
                   headers={"User-Agent": "Mozilla/5.0"})
               with urllib.request.urlopen(req, timeout=25) as r:
-                  proxies += [l.strip() for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
+                  proxies += [f"http://{l.strip()}" for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
           except Exception as e:
               print("proxyscrape failed:", e)
           try:
@@ -80,7 +80,7 @@ jobs:
                   headers={"User-Agent": "Mozilla/5.0"})
               with urllib.request.urlopen(req, timeout=25) as r:
                   d = json.load(r)
-                  proxies += [f"{p['ip']}:{p['port']}" for p in d.get("data", [])]
+                  proxies += [f"http://{p['ip']}:{p['port']}" for p in d.get("data", [])]
           except Exception as e:
               print("geonode failed:", e)
           try:
@@ -88,7 +88,11 @@ jobs:
                   "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/IN/data.txt",
                   headers={"User-Agent": "Mozilla/5.0"})
               with urllib.request.urlopen(req, timeout=25) as r:
-                  proxies += [l.strip() for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
+                  for l in r.read().decode(errors="ignore").splitlines():
+                      l = l.strip()
+                      if not l or ":" not in l:
+                          continue
+                      proxies.append(l if "://" in l else f"http://{l}")
           except Exception as e:
               print("proxifly failed:", e)
           seen = set(); uniq = []
@@ -96,19 +100,22 @@ jobs:
               if p not in seen:
                   seen.add(p); uniq.append(p)
           print(f"candidates: {len(uniq)}")
-          chosen = ""
-          for p in uniq[:40]:
+          def check_country(p):
               try:
-                  c = subprocess.run(["curl", "-s", "-x", f"http://{p}", "--max-time", "8",
+                  c = subprocess.run(["curl", "-s", "-x", p, "--max-time", "12",
                                       "https://ipinfo.io/country"],
-                                     capture_output=True, text=True, timeout=15)
-                  if c.stdout.strip() != "IN":
-                      continue
+                                     capture_output=True, text=True, timeout=20)
+                  return p if c.stdout.strip() == "IN" else None
               except Exception:
-                  continue
+                  return None
+          with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
+              alive = [r for r in ex.map(check_country, uniq) if r]
+          print(f"alive in India: {len(alive)}")
+          chosen = ""
+          for p in alive[:10]:
               print(f"proxy {p} shows IN, testing yt-dlp -F ...")
               try:
-                  f = subprocess.run(["yt-dlp", "--no-check-certificates", "--proxy", f"http://{p}",
+                  f = subprocess.run(["yt-dlp", "--no-check-certificates", "--proxy", p,
                                       "--socket-timeout", "20", "-F",
                                       "${{ steps.url.outputs.video_url }}"],
                                      capture_output=True, text=True, timeout=90)
@@ -131,7 +138,7 @@ jobs:
             echo "Downloading via India proxy $PROXY"
             yt-dlp \
               --no-check-certificates \
-              --proxy "http://$PROXY" \
+              --proxy "$PROXY" \
               --extractor-args "youtube:player_client=android,default" \
               -f "bestvideo[height<=${{ steps.maxh.outputs.value }}]+bestaudio/best" \
               --merge-output-format mp4 \
