@@ -101,12 +101,13 @@ jobs:
           echo "alive: $ALIVE"
           echo "first: $FIRST"
           SUCCESS=0
-          IFS=',' read -ra PROXIES <<< "$ALIVE"
-          for P in "${PROXIES[@]}" "$FIRST"; do
+          [ -n "$FIRST" ] && ALIVE="$FIRST $ALIVE"
+          for P in $ALIVE; do
             [ -z "$P" ] && continue
             case "$P" in http*|socks*) PROXY="$P";; *) PROXY="http://$P";; esac
             echo "Trying proxy $PROXY"
-            if yt-dlp --no-check-certificates --proxy "$PROXY" --socket-timeout 30 --retries 2 --extractor-args "youtube:player_client=android,default" --skip-download --write-auto-subs --write-subs --sub-langs hi --sub-format vtt -o "sub" "${{ inputs.youtube_url }}"; then SUCCESS=1; break; fi
+            yt-dlp --no-check-certificates --proxy "$PROXY" --socket-timeout 30 --retries 2 --extractor-args "youtube:player_client=android,default" --skip-download --write-auto-subs --write-subs --sub-langs hi --sub-format vtt -o "sub" "${{ inputs.youtube_url }}" || true
+            if ls sub*.vtt >/dev/null 2>&1; then SUCCESS=1; break; fi
           done
           if [ "$SUCCESS" -eq 0 ]; then
             echo "No proxy worked - trying direct download"
