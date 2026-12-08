@@ -1,0 +1,127 @@
+name: Download Hindi transcript for Sarvam
+on:
+  workflow_dispatch:
+    inputs:
+      youtube_url:
+        description: YouTube URL to download the transcript for
+        required: true
+        type: string
+      part_name:
+        description: Part name, for example part5
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  transcript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install yt-dlp
+        run: pip install -U yt-dlp PySocks
+      - name: Find India proxy
+        id: proxy
+        timeout-minutes: 45
+        run: |
+          python3 -u - <<'PY'
+          import concurrent.futures, json, os, subprocess, urllib.request
+          proxies = []
+          try:
+              req = urllib.request.Request(
+                  "https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=5000&country=IN&ssl=all&anonymity=all",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  proxies += [f"http://{l.strip()}" for l in r.read().decode(errors="ignore").splitlines() if ":" in l]
+          except Exception as e:
+              print("proxyscrape failed:", e)
+          try:
+              req = urllib.request.Request(
+                  "https://proxylist.geonode.com/api/proxy-list?country=IN&protocols=http&limit=50&page=1&sort_by=lastChecked&sort_type=desc",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  d = json.load(r)
+                  proxies += [f"http://{p['ip']}:{p['port']}" for p in d.get("data", [])]
+          except Exception as e:
+              print("geonode failed:", e)
+          try:
+              req = urllib.request.Request(
+                  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/IN/data.txt",
+                  headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  for l in r.read().decode(errors="ignore").splitlines():
+                      l = l.strip()
+                      if not l or ":" not in l:
+                          continue
+                      proxies.append(l if "://" in l else f"http://{l}")
+          except Exception as e:
+              print("proxifly failed:", e)
+          seen = set(); uniq = []
+          for p in proxies:
+              if p not in seen:
+                  seen.add(p); uniq.append(p)
+          print(f"candidates: {len(uniq)}")
+          def check_country(p):
+              try:
+                  c = subprocess.run(["curl", "-s", "-x", p, "--max-time", "12",
+                                      "https://ipinfo.io/country"],
+                                     capture_output=True, text=True, timeout=20)
+                  return p if c.stdout.strip() == "IN" else None
+              except Exception:
+                  return None
+          with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
+              alive = [r for r in ex.map(check_country, uniq) if r]
+          print(f"alive in India: {len(alive)}")
+          chosen = ""
+          for p in alive[:10]:
+              print(f"proxy {p} shows IN, testing yt-dlp -F ...")
+              try:
+                  f = subprocess.run(["yt-dlp", "--no-check-certificates", "--proxy", p,
+                                      "--socket-timeout", "20", "-F",
+                                      "${{ steps.url.outputs.video_url }}"],
+                                     capture_output=True, text=True, timeout=90)
+                  if f.returncode == 0 and ("136" in f.stdout or "140" in f.stdout or "22" in f.stdout or "18" in f.stdout or "mp4" in f.stdout):
+                      chosen = p
+                      print(f"WORKING PROXY: {p}")
+                      break
+                  print(f"proxy {p}: yt-dlp -F failed (rc={f.returncode})")
+              except Exception as e:
+                  print(f"proxy {p}: yt-dlp test error: {e}")
+          print("chosen proxy:", chosen or "NONE")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"proxy={chosen}\n")
+              fh.write(f"alive={' '.join(alive[:10])}\n")
+          PY
+
+      - name: Download Hindi subtitles
+        run: |
+          set -e
+          ALIVE="${{ steps.proxy.outputs.alive }}"
+          FIRST="${{ steps.proxy.outputs.proxy }}"
+          echo "alive: $ALIVE"
+          echo "first: $FIRST"
+          SUCCESS=0
+          IFS=',' read -ra PROXIES <<< "$ALIVE"
+          for P in "${PROXIES[@]}" "$FIRST"; do
+            [ -z "$P" ] && continue
+            case "$P" in http*|socks*) PROXY="$P";; *) PROXY="http://$P";; esac
+            echo "Trying proxy $PROXY"
+            if yt-dlp --no-check-certificates --proxy "$PROXY" --socket-timeout 30 --retries 2 --extractor-args "youtube:player_client=android,default" --skip-download --write-auto-subs --write-subs --sub-langs hi --sub-format vtt -o "sub" "${{ inputs.youtube_url }}"; then SUCCESS=1; break; fi
+          done
+          if [ "$SUCCESS" -eq 0 ]; then
+            echo "No proxy worked - trying direct download"
+            yt-dlp --no-check-certificates --socket-timeout 30 --retries 2 --extractor-args "youtube:player_client=android,default" --skip-download --write-auto-subs --write-subs --sub-langs hi --sub-format vtt -o "sub" "${{ inputs.youtube_url }}"
+          fi
+          ls -lh sub* || true
+          python3 convert_vtt.py
+        env:
+          PART_NAME: ${{ inputs.part_name }}
+      - name: Create release with the transcript
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh "${{ inputs.part_name }}-transcript.txt"
+          tag="dl-transcript-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$tag" "${{ inputs.part_name }}-transcript.txt"             --title "Transcript ${{ inputs.part_name }} $tag"             --notes "Source: ${{ inputs.youtube_url }}
+          Downloaded by the Sarvam transcript workflow."
+          echo "ASSET_URL=https://github.com/${{ github.repository }}/releases/download/$tag/${{ inputs.part_name }}-transcript.txt"
